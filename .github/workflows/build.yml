@@ -1,0 +1,23 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pillow
+      - name: Generate biome art and copy skin
+        run: |
+          python tools/gen_art.py src/main/resources/assets/biomehud/textures/gui skin.png
+          cp skin.png src/main/resources/assets/biomehud/textures/gui/skin.png
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 25 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 9.5.1 }
+      - run: gradle build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: biomehud-jar
+          path: build/libs/biomehud-*[0-9].jar
