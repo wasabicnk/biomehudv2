@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "biomehud",
+  "version": "${version}",
+  "name": "Biome HUD",
+  "description": "Client-side weather and biome indicator with an animated chibi character.",
+  "environment": "client",
+  "entrypoints": { "client": ["com.example.biomehud.BiomeHud"] },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": ">=26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
