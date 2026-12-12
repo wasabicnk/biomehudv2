@@ -298,14 +298,51 @@ def gen(d):
     def cherry(cx, gy, big=1.0):
         def f(s, L):
             s.trunk(L, cx - 2, gy - 12, gy, 4, CH[3], CH[4]); L.rect(cx + 2, gy - 12, 5, 2, CH[3])
-            s.leaf_block(L, cx - 12, gy - 20, 26, 10, *CH[:3]); s.leaf_block(L, cx - 8, gy - 27, 18, 8, *CH[:3])
+            s.leaf_block(L, cx - 15, gy - 20, 32, 11, *CH[:3]); s.leaf_block(L, cx - 10, gy - 28, 22, 9, *CH[:3]); s.leaf_block(L, cx - 4, gy - 33, 11, 6, *CH[:3])
         return f
     def petals(s):
         for _ in range(22):
             x, y = s.r.randint(0, W - 1), s.r.randint(14, GY - 1); s.px[x, y] = (255, 205, 228, 255)
-    s = outdoor("cherry", 12, ("#c8a8f0", "#f8e0f4"), "#d890c8", ("#9fd860", "#6aa838", "#7a5038", "#3e281a", "#8a6446"), [cherry(58, GY), cherry(88, GY - 6)], far_kind="hills",
-                extra={"after": petals}, props=[tf(46, "#6aa838"), tf(70, "#6aa838")], clouds=1)
+    def lantern(s):
+        L = Layer(); L.rect(46, GY - 14, 2, 14, hx("#5a3a22")); L.rect(46, GY - 14, 8, 2, hx("#5a3a22")); L.rect(52, GY - 12, 1, 2, hx("#3a2a1a"))
+        L.rect(51, GY - 10, 3, 4, (255, 214, 90)); L.rect(52, GY - 9, 1, 2, (255, 250, 200)); s.comp(L)
+    def sakura_ground(s):
+        for _ in range(26):
+            x = s.r.randint(0, W - 1); y = s.r.randint(GY - 6 if x > 62 else GY - 1, GY - 1 if x > 62 else GY + 1)
+            s.px[x, y] = (255, 190, 220, 255)
+        petals(s)
+    s = outdoor("cherry", 12, ("#b898ec", "#fbe4f6"), "#d890c8", ("#9fd860", "#6aa838", "#7a5038", "#3e281a", "#8a6446"), [cherry(62, GY - 6), cherry(14, GY)], far_kind="hills",
+                extra={"after": sakura_ground}, props=[tf(40, "#6aa838"), tf(74, "#6aa838"), lantern], clouds=1)
     s.save(d, "cherry")
+
+    # ---- dappled forest (26.3): red / orange / yellow poplar trees, leaf litter, shrubs, mushrooms
+    POP = {"red": (hx("#c8402a"), hx("#ea6240"), hx("#8c2818")), "orange": (hx("#e0872a"), hx("#f6aa44"), hx("#b05c18")),
+           "yellow": (hx("#e6c640"), hx("#f8e268"), hx("#b09420"))}
+    def poplar(cx, gy, kind, h=20):
+        def f(s, L):
+            c = POP[kind]
+            s.trunk(L, cx - 1, gy - h, gy, 3, hx("#a89888"), hx("#6a5a4a"), hx("#c4b8a8"))
+            s.leaf_block(L, cx - 11, gy - h - 2, 23, 8, *c); s.leaf_block(L, cx - 8, gy - h - 8, 17, 8, *c); s.leaf_block(L, cx - 5, gy - h - 13, 11, 6, *c)
+            L.rect(cx + 2, gy - 8, 4, 2, hx("#d8b890")); L.rect(cx + 2, gy - 6, 4, 1, hx("#a08060"))      # shelf mushroom
+        return f
+    def litter(x0, x1):
+        def f(s):
+            for _ in range(int((x1 - x0) * 0.9)):
+                x = s.r.randint(x0, x1 - 1); y = (GY if x < 62 else GY - 6)
+                s.px[x, y - s.r.randint(0, 1)] = s.r.choice(((224, 135, 42, 255), (200, 64, 42, 255), (230, 198, 64, 255)))
+        return f
+    def shrub(x):
+        def f(s):
+            L = Layer(); gy = GY if x < 62 else GY - 6; s.leaf_block(L, x, gy - 5, 8, 5, hx("#c8402a"), hx("#ea6240"), hx("#8c2818")); s.comp(L)
+        return f
+    def brown_mush(x):
+        def f(s):
+            L = Layer(); gy = GY if x < 62 else GY - 6; L.rect(x, gy - 2, 1, 2, hx("#d8c8a8")); L.rect(x - 1, gy - 3, 3, 1, hx("#8a5a3a")); s.comp(L, False)
+        return f
+    s = outdoor("dappled_forest", 41, ("#a4c4e4", "#f6e2c4"), "#c8844a", ("#b4ac44", "#8c8c30", "#6a4630", "#3a2416", "#82583a"),
+                [poplar(54, GY, "red"), poplar(80, GY - 6, "orange", 22), poplar(5, GY, "yellow", 18)], far_kind="trees", clouds=2,
+                props=[litter(0, 96), shrub(42), shrub(88), brown_mush(46), brown_mush(68), tf(60, "#8c8c30")])
+    s.save(d, "dappled_forest")
     # ---- mountain
     STN = ("#a8b8a0", "#8a9a86", "#7c8088", "#3e4048", "#9aa0a6")
     s = outdoor("mountain", 13, ("#80c8f0", "#e0f0f4"), "#7e8c9c", STN, [spr(74, GY - 12, 16, "#ffffff"), lambda s, L: s.rock(L, 52, GY - 6, 8, 5, hx("#8a9098"))], kind="hill",
