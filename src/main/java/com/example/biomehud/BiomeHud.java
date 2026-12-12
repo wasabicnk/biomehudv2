@@ -128,12 +128,14 @@ public class BiomeHud implements ClientModInitializer {
                 deep = pos.getY() < 0;
             }
 
+            // Ask the game what actually falls here (biome + altitude), exactly like vanilla rain rendering.
+            String prec = level.getBiome(pos).value().getPrecipitationAt(pos, level.getSeaLevel()).name();
             Weather w;
             if (nether || end) w = Weather.NONE;
             else if (under) w = Weather.UNDER;
             else if (!level.isRaining()) w = Weather.CLEAR;
-            else if (isDry(path)) w = Weather.DRY;
-            else if (isSnowy(path)) w = Weather.SNOW;
+            else if (prec.equals("NONE")) w = Weather.DRY;
+            else if (prec.equals("SNOW")) w = Weather.SNOW;
             else w = level.isThundering() ? Weather.STORM : Weather.RAIN;
             weather = w;
             line2 = w == Weather.UNDER ? "Underground  Y " + pos.getY() : w.label;
@@ -176,12 +178,6 @@ public class BiomeHud implements ClientModInitializer {
     static String idPath(String id) { int i = id.indexOf(':'); return i >= 0 ? id.substring(i + 1) : id; }
     static String idNs(String id) { int i = id.indexOf(':'); return i >= 0 ? id.substring(0, i) : "minecraft"; }
 
-    static boolean isDry(String p) { return p.contains("desert") || p.contains("badlands") || p.contains("savanna"); }
-    static boolean isSnowy(String p) {
-        return p.contains("snow") || p.contains("frozen") || p.contains("ice_spikes") || p.contains("grove")
-                || p.contains("jagged") || p.equals("frozen_peaks");
-    }
-
     static String resolveBg(boolean nether, boolean end, boolean under, boolean deep, String p) {
         if (nether) {
             if (p.contains("soul_sand")) return "soul_sand";
@@ -198,6 +194,7 @@ public class BiomeHud implements ClientModInitializer {
         if (p.contains("mushroom")) return "mushroom";
         if (p.contains("pale_garden")) return "pale";
         if (p.contains("cherry")) return "cherry";
+        if (p.contains("dappled")) return "dappled_forest";
         if (p.contains("swamp") || p.contains("mangrove")) return "swamp";
         if (p.contains("jungle") || p.contains("bamboo")) return "jungle";
         if (p.contains("desert")) return "desert";
@@ -343,41 +340,44 @@ public class BiomeHud implements ClientModInitializer {
         static void chibi(GuiGraphicsExtractor g, double t, int hop, boolean wave, boolean idle) {
             long ms = System.currentTimeMillis();
             int tx = 20, gy = GROUND - hop;
-            int headDy = idle && Math.sin(t * 2.4) > 0 ? 0 : 1;
-            int a = idle && Math.sin(t * 2.4 + 1.2) > 0 ? 1 : 0;
-            int rArm = a, lArm = 1 - a;
-            if (wave) rArm = -3 + ((ms / 140) % 2 == 0 ? 0 : 1);
+            int breathe = idle && Math.sin(t * 2.4) > 0 ? 0 : 1;
+            int headDy = breathe;
+            int armDy = breathe;                                   // both arms always move together
+            if (wave) armDy = -3 + ((ms / 140) % 2 == 0 ? 0 : 1);  // cheer: both arms up together
             boolean blink = idle && (ms % 3600) < 140;
 
-            rect(g, tx - 6, GROUND, 22, 1, 0x55000000);          // ground shadow (stays on the floor)
+            rect(g, tx - 6, GROUND, 22, 1, 0x55000000);            // ground shadow (stays on the floor)
 
-            // legs (bottom 4 rows of leg + pants)
-            int[][] legs = {{tx + 1, 4, 28, 4, 44}, {tx + 6, 20, 60, 4, 60}};
+            // legs: bottom 5 rows of leg + pants, symmetric around the torso
+            int ly = gy - 5;
+            int[][] legs = {{tx + 1, 4, 27, 4, 43}, {tx + 6, 20, 59, 4, 59}};
             for (int[] l : legs) {
-                box(g, l[0], gy - 4, 4, 4);
-                skin(g, SKIN, l[1], l[2], 4, 4, l[0], gy - 4, 4, 4);
-                skin(g, SKIN, l[3], l[4], 4, 4, l[0], gy - 4, 4, 4);
+                box(g, l[0], ly, 4, 5);
+                skin(g, SKIN, l[1], l[2], 4, 5, l[0], ly, 4, 5);
+                skin(g, SKIN, l[3], l[4], 4, 5, l[0], ly, 4, 5);
             }
-            // torso: right side strip + front, top 7 rows
-            int ty = gy - 11;
-            box(g, tx, ty, 11, 7);
-            skin(g, SKIN, 16, 20, 3, 7, tx, ty, 3, 7); skin(g, SKIN, 20, 20, 8, 7, tx + 3, ty, 8, 7);
-            skin(g, SKIN, 16, 36, 3, 7, tx, ty, 3, 7); skin(g, SKIN, 20, 36, 8, 7, tx + 3, ty, 8, 7);
-            rect(g, tx, ty, 3, 7, 0x46000000);                    // side shading
-            rect(g, tx + 3, ty, 8, 2, 0x3C000000);                // head shadow on chest
-            // arms (slim, 3 px wide, rows 4..11 of the arm)
-            box(g, tx - 2, ty + rArm, 3, 8);
-            skin(g, SKIN, 44, 24, 3, 8, tx - 2, ty + rArm, 3, 8); skin(g, SKIN, 44, 40, 3, 8, tx - 2, ty + rArm, 3, 8);
-            box(g, tx + 11, ty + lArm, 3, 8);
-            skin(g, SKIN, 36, 56, 3, 8, tx + 11, ty + lArm, 3, 8); skin(g, SKIN, 52, 56, 3, 8, tx + 11, ty + lArm, 3, 8);
-            // head: right side strip (hair side) + front, plus hat layer
-            int hy = gy - 27 + headDy, hx = tx - 1, sx = tx - 6;
-            box(g, sx, hy, 21, 16);
-            skin(g, SKIN, 0, 8, 8, 8, sx, hy, 5, 16);
+            // torso: right side strip (3) + front (8), top 9 rows
+            int ty = ly - 9;
+            box(g, tx, ty, 11, 9);
+            skin(g, SKIN, 16, 20, 3, 9, tx, ty, 3, 9); skin(g, SKIN, 20, 20, 8, 9, tx + 3, ty, 8, 9);
+            skin(g, SKIN, 16, 36, 3, 9, tx, ty, 3, 9); skin(g, SKIN, 20, 36, 8, 9, tx + 3, ty, 8, 9);
+            rect(g, tx, ty, 3, 9, 0x46000000);                     // side shading
+            rect(g, tx + 3, ty, 8, 2, 0x3C000000);                 // head shadow on chest
+            // arms: identical size, mirrored 3 px outside the torso, same animation
+            int[][] arms = {{tx - 3, 44, 23, 44, 39}, {tx + 11, 36, 55, 52, 55}};
+            for (int[] a : arms) {
+                box(g, a[0], ty + armDy, 3, 9);
+                skin(g, SKIN, a[1], a[2], 3, 9, a[0], ty + armDy, 3, 9);
+                skin(g, SKIN, a[3], a[4], 3, 9, a[0], ty + armDy, 3, 9);
+            }
+            // head: right side strip (hair side, 4 px) + front (16 px), plus hat layer
+            int hy = ty - 16 + headDy, hx = tx - 1, sx = tx - 5;
+            box(g, sx, hy, 20, 16);
+            skin(g, SKIN, 0, 8, 8, 8, sx, hy, 4, 16);
             skin(g, blink ? SKIN_BLINK : SKIN, 8, 8, 8, 8, hx, hy, 16, 16);
-            skin(g, SKIN, 32, 8, 8, 8, sx, hy, 5, 16);
+            skin(g, SKIN, 32, 8, 8, 8, sx, hy, 4, 16);
             skin(g, SKIN, 40, 8, 8, 8, hx, hy, 16, 16);
-            rect(g, sx, hy, 5, 16, 0x46000000);
+            rect(g, sx, hy, 4, 16, 0x46000000);
         }
 
         // ---------------------------------------------------------------- effects (art-pixel coordinates)
@@ -405,6 +405,7 @@ public class BiomeHud implements ClientModInitializer {
                 case "basalt" -> fall(g, t, 20, 0xAAAAAAAA, 8, 18);
                 case "lush_caves" -> rise(g, t, 10, 0xFFD7FF6A, 4, 10);
                 case "cherry" -> fall(g, t, 16, 0xFFFFCDE4, 6, 14);
+                case "dappled_forest" -> fall(g, t, 14, 0xFFE0802A, 6, 14);
                 case "end" -> twinkle(g, ms, 24, 0xFFD8B8FF);
                 case "deep_dark" -> twinkle(g, ms, 10, 0xFF38E8F8);
                 default -> { }
