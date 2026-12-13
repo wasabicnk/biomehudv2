@@ -3,7 +3,7 @@
 usage: python tools/gen_art.py <gui_texture_dir> [skin.png]
 Writes <dir>/bg/<biome>.png and <dir>/skin_blink.png"""
 import math, os, random, sys
-from PIL import Image, ImageChops, ImageFilter
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 W, H, GY = 96, 48, 36          # scene size, ground (feet) line
 OL = (26, 18, 16)               # outline colour
@@ -553,6 +553,24 @@ def gen(d):
         P = Layer(); P.rect(x, GY - 7, 2, 7, hx("#8a4aa8")); P.rect(x - 1, GY - 9, 4, 2, hx("#b070d0")); s.comp(P, False)
     s.save(d, "end")
 
+    # ---- the void: nothing but a small floating slab
+    s = Scene(50); s.sky((2, 1, 8), (16, 9, 36), H); s.stars(70, (170, 160, 240)); s.stars(16)
+    for x, y, w in ((68, 12, 6), (84, 25, 4), (58, 20, 3), (88, 8, 3)):
+        L = Layer(); L.rect(x, y, w, 2, (74, 66, 98)); L.rect(x + 1, y + 2, max(1, w - 2), 1, (46, 40, 66)); s.comp(L, False)
+    L = Layer(); r = s.r
+    for x in range(2, 52):
+        depth = 8 - int(abs(x - 27) / 4) + r.randint(0, 2)
+        for y in range(GY, GY + max(3, depth)):
+            dd = y - GY
+            c = (122, 112, 152) if dd == 0 else (92, 84, 124) if dd < 2 else (60, 54, 84)
+            if y % 6 == 0 or x % 6 == 0: c = shade(c, 0.72)
+            elif r.random() < 0.12: c = (176, 90, 255)
+            L.put(x, y, c)
+    s.comp(L)
+    for x, y in ((14, GY + 13), (30, GY + 15), (42, GY + 12)):
+        P = Layer(); P.rect(x, y, 3, 2, (60, 54, 84)); P.put(x + 1, y + 2, (60, 54, 84)); s.comp(P)
+    s.save(d, "void")
+
 # ------------------------------------------------------------------ blink skin
 def gen_blink(skin_path, out_path):
     im = Image.open(skin_path).convert("RGBA"); px = im.load()
@@ -561,6 +579,8 @@ def gen_blink(skin_path, out_path):
         px[8 + fx, 8 + 5] = skin + (255,)               # eye row -> skin
         px[8 + fx, 8 + 6] = (120, 64, 48, 255)          # closed lid line
     im.save(out_path)
+    ImageOps.mirror(im).save(out_path.replace("skin_blink.png", "skin_blink_flip.png"))
+    ImageOps.mirror(Image.open(skin_path).convert("RGBA")).save(out_path.replace("skin_blink.png", "skin_flip.png"))
 
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else "src/main/resources/assets/biomehud/textures/gui"
