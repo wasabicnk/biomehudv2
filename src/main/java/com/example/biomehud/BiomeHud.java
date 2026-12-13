@@ -72,7 +72,10 @@ public class BiomeHud implements ClientModInitializer {
         int size = 100;          // percent, 50..400 (100 = one art pixel per GUI pixel)
         boolean effects = true;  // rain/snow/particles
         boolean transitions = true;
-        boolean idle = true;
+        boolean idle = true;        // breathing / blinking
+        boolean react = true;       // animations that follow player movement
+        boolean rest = true;        // random rest animations after 10 s standing still
+        boolean armsSync = true;    // both arms always move together
         boolean showText = true;
 
         static Path file() { return FabricLoader.getInstance().getConfigDir().resolve("biomehud.json"); }
@@ -101,7 +104,23 @@ public class BiomeHud implements ClientModInitializer {
         Weather(String l) { label = l; }
     }
 
+    enum Anim {
+        IDLE(false, false), WALK(false, true), SPRINT(false, true), JUMP(false, false), FALL(false, false),
+        CROUCH(false, true), SWIM(false, true), BOAT(false, true), CART(false, true), MOUNT(false, true),
+        ELYTRA(false, true), CLIMB(false, true), SLEEP(false, false),
+        SIT(true, false), READ(true, false), PACE(true, false), HUM(true, false), STRETCH(true, false), LOOK(true, false);
+        final boolean rest, moves;
+        Anim(boolean r, boolean m) { rest = r; moves = m; }
+    }
+
     static class State {
+        // ---- player activity tracking (drives the character animation)
+        static Anim anim = Anim.IDLE, restAnim = null, lastRest = null;
+        static long animStart, idleSince = System.currentTimeMillis(), restEnd, nextRestAt;
+        static boolean hasLast, moving;
+        static double lastX, lastY, lastZ, speed, vy;
+        static final java.util.Random RNG = new java.util.Random();
+
         static boolean ready;
         static String curKey, pendKey;
         static int pendTicks;
@@ -111,11 +130,61 @@ public class BiomeHud implements ClientModInitializer {
         static long transStart = -1;
         static final long TRANS_MS = 1500;
 
+        static void trackActivity(net.minecraft.client.player.LocalPlayer player) {
+            double px = player.getX(), py = player.getY(), pz = player.getZ();
+            if (hasLast) {
+                double dx = px - lastX, dz = pz - lastZ;
+                speed = Math.sqrt(dx * dx + dz * dz);
+                vy = py - lastY;
+            } else { speed = 0; vy = 0; hasLast = true; }
+            lastX = px; lastY = py; lastZ = pz;
+            moving = speed > 0.02;
+
+            Anim a;
+            if (player.isSleeping()) a = Anim.SLEEP;
+            else if (player.isFallFlying()) a = Anim.ELYTRA;
+            else if (player.getVehicle() != null) {
+                String vn = player.getVehicle().getClass().getSimpleName().toLowerCase();
+                a = (vn.contains("boat") || vn.contains("raft")) ? Anim.BOAT : vn.contains("minecart") ? Anim.CART : Anim.MOUNT;
+            }
+            else if (player.isSwimming() || (player.isInWater() && !player.onGround())) a = Anim.SWIM;
+            else if (player.onClimbable() && !player.onGround()) a = Anim.CLIMB;
+            else if (!player.onGround()) a = vy > 0.01 ? Anim.JUMP : Anim.FALL;
+            else if (player.isCrouching()) a = Anim.CROUCH;
+            else if (moving) a = player.isSprinting() ? Anim.SPRINT : Anim.WALK;
+            else a = Anim.IDLE;
+
+            long now = System.currentTimeMillis();
+            if (a != Anim.IDLE) { idleSince = now; restAnim = null; }
+            else if (restAnim == null) {
+                if (now - idleSince >= 10_000 && now >= nextRestAt) {
+                    Anim[] opts = {Anim.SIT, Anim.READ, Anim.PACE, Anim.HUM, Anim.STRETCH, Anim.LOOK};
+                    Anim pick;
+                    do { pick = opts[RNG.nextInt(opts.length)]; } while (pick == lastRest);
+                    restAnim = pick;
+                    long dur = switch (pick) {
+                        case SIT -> 12000 + RNG.nextInt(6000);
+                        case READ -> 14000 + RNG.nextInt(6000);
+                        case PACE -> 7600 + 7600 * RNG.nextInt(2);
+                        case HUM -> 8000 + RNG.nextInt(4000);
+                        case STRETCH -> 4000;
+                        default -> 6400;
+                    };
+                    restEnd = now + dur;
+                }
+            } else if (now >= restEnd) {
+                lastRest = restAnim; restAnim = null; nextRestAt = now + 2000 + RNG.nextInt(3000);
+            }
+            Anim shown = a != Anim.IDLE ? a : (restAnim != null ? restAnim : Anim.IDLE);
+            if (shown != anim) { anim = shown; animStart = now; }
+        }
+
         static void tick(Minecraft mc) {
             var level = mc.level;
             var player = mc.player;
-            if (level == null || player == null) { ready = false; curKey = null; pendKey = null; return; }
+            if (level == null || player == null) { ready = false; curKey = null; pendKey = null; hasLast = false; return; }
             var pos = player.blockPosition();
+            trackActivity(player);
 
             String dim = idPath(lastId(level.dimension().toString()));
             boolean nether = dim.contains("nether"), end = dim.contains("end");
@@ -187,6 +256,7 @@ public class BiomeHud implements ClientModInitializer {
             return "nether_wastes";
         }
         if (end) return "end";
+        if (p.contains("void")) return "void";
         if (p.contains("lush_caves")) return "lush_caves";
         if (p.contains("dripstone")) return "dripstone";
         if (p.contains("deep_dark")) return "deep_dark";
@@ -231,6 +301,8 @@ public class BiomeHud implements ClientModInitializer {
     static class Renderer {
         static final Identifier SKIN = Identifier.fromNamespaceAndPath(ID, "textures/gui/skin.png");
         static final Identifier SKIN_BLINK = Identifier.fromNamespaceAndPath(ID, "textures/gui/skin_blink.png");
+        static final Identifier SKIN_F = Identifier.fromNamespaceAndPath(ID, "textures/gui/skin_flip.png");
+        static final Identifier SKIN_BLINK_F = Identifier.fromNamespaceAndPath(ID, "textures/gui/skin_blink_flip.png");
         static final Map<String, Identifier> TEX = new HashMap<>();
         static final int OUTLINE = 0xFF1A1210;
 
@@ -302,9 +374,23 @@ public class BiomeHud implements ClientModInitializer {
                 }
             }
 
-            // 2) chibi character (hops + waves while the biome transition plays)
-            int hop = trans ? (int) (Math.abs(Math.sin(p * Math.PI * 2)) * 4) : 0;
-            chibi(g, t, hop, trans && p > 0.1f && p < 0.9f, c.idle);
+            // 2) chibi character: movement / rest animation, or hop + cheer while the biome changes
+            boolean forced = ConfigScreen.forced >= 0;
+            Anim an = animation(c);
+            long now = System.currentTimeMillis();
+            double at = (now - (forced ? ConfigScreen.forcedStart : State.animStart)) / 1000.0;
+            boolean mv = forced ? an.moves : (State.moving || Math.abs(State.vy) > 0.01);
+            Pose po;
+            if (trans) {
+                an = Anim.IDLE;
+                po = pose(an, t, at, c.armsSync, false);
+                po.bodyDy = -(int) (Math.abs(Math.sin(p * Math.PI * 2)) * 4);
+                if (p > 0.1f && p < 0.9f) { po.armL = po.armR = -3 + ((now / 140) % 2 == 0 ? 0 : 1); po.armSpread = 1; }
+            } else {
+                po = pose(an, t, at, c.armsSync, mv);
+            }
+            if (!c.idle && an == Anim.IDLE) { po.headDy = 0; po.armL = po.armR = 0; po.blink = false; }
+            drawChar(g, an, po, t, at);
 
             // 3) weather + ambient effects
             if (c.effects) effects(g, t);
@@ -327,57 +413,243 @@ public class BiomeHud implements ClientModInitializer {
             return s + "...";
         }
 
-        static void skin(GuiGraphicsExtractor g, Identifier tex, int u, int v, int w, int h, int x, int y, int dw, int dh) {
-            blit(g, tex, x, y, dw, dh, u, v, w, h, 64, 64);
+        // ================================================================ animation rig
+        static class Pose {
+            int x, bodyDy, legRows = 5, legL, legR, spread, armL, armR, armSpread, headDx, headDy;
+            boolean flip, headFlip, blink;
         }
 
-        static void box(GuiGraphicsExtractor g, int x, int y, int w, int h) { rect(g, x - 1, y - 1, w + 2, h + 2, OUTLINE); }
+        static Anim animation(Cfg c) {
+            if (ConfigScreen.forced >= 0) return Anim.values()[ConfigScreen.forced];
+            Anim a = State.anim;
+            if (a.rest ? !c.rest : (a != Anim.IDLE && !c.react)) return Anim.IDLE;
+            return a;
+        }
 
-        /**
-         * Minecraft Live style chibi, 3/4 view facing right, 1px black outline per part.
-         * Alex (slim) model. All numbers are in art pixels.
-         */
-        static void chibi(GuiGraphicsExtractor g, double t, int hop, boolean wave, boolean idle) {
-            long ms = System.currentTimeMillis();
-            int tx = 20, gy = GROUND - hop;
-            int breathe = idle && Math.sin(t * 2.4) > 0 ? 0 : 1;
-            int headDy = breathe;
-            int armDy = breathe;                                   // both arms always move together
-            if (wave) armDy = -3 + ((ms / 140) % 2 == 0 ? 0 : 1);  // cheer: both arms up together
-            boolean blink = idle && (ms % 3600) < 140;
+        static void stride(Pose p, int f, boolean sync, int lift) {
+            p.legL = f == 0 ? lift : 0;
+            p.legR = f == 2 ? lift : 0;
+            p.bodyDy = f % 2 == 1 ? -1 : 0;
+            if (sync) { p.armL = p.armR = f % 2 == 0 ? 1 : 0; }
+            else { p.armL = f == 0 ? -1 : f == 2 ? 1 : 0; p.armR = -p.armL; }
+        }
 
-            rect(g, tx - 6, GROUND, 22, 1, 0x55000000);            // ground shadow (stays on the floor)
+        static Pose pose(Anim a, double t, double at, boolean sync, boolean moving) {
+            Pose p = new Pose();
+            int f = (int) (t / 0.2) % 4;
+            int breathe = Math.sin(t * 2.4) > 0 ? 0 : 1;
+            p.blink = (System.currentTimeMillis() % 3600) < 140;
+            switch (a) {
+                case IDLE -> { p.headDy = breathe; p.armL = p.armR = breathe; }
+                case WALK -> stride(p, f, sync, 2);
+                case SPRINT -> {
+                    int g = (int) (t / 0.12) % 4;
+                    p.legL = g == 0 ? 3 : 0; p.legR = g == 2 ? 3 : 0; p.bodyDy = g % 2 == 1 ? -2 : 0; p.headDx = 1;
+                    if (sync) p.armL = p.armR = -2; else { p.armL = g < 2 ? -3 : -1; p.armR = g < 2 ? -1 : -3; }
+                }
+                case JUMP -> { p.bodyDy = -3; p.legL = p.legR = 2; p.armL = p.armR = -3; p.armSpread = 1; }
+                case FALL -> { p.bodyDy = -2; p.legL = p.legR = 1; p.armL = p.armR = -2 + (int) (t / 0.12) % 2; p.armSpread = 1; }
+                case CROUCH -> {
+                    p.legRows = 3; p.headDx = 1; p.headDy = 1; p.armL = p.armR = 1;
+                    if (moving) { int g = (int) (t / 0.25) % 4; p.legL = g == 0 ? 1 : 0; p.legR = g == 2 ? 1 : 0; }
+                }
+                case SWIM -> {
+                    int k = (int) (Math.sin(t * 4) * 1.5 + 1.5);
+                    p.bodyDy = 2; p.armSpread = 1;
+                    p.armL = p.armR = -3 + k;
+                    if (!sync) p.armR = -3 + (2 - Math.min(2, k));
+                }
+                case BOAT -> {
+                    p.bodyDy = -1 + (Math.sin(t * 1.6) > 0 ? 0 : 1); p.legRows = 3;
+                    p.armL = p.armR = moving ? ((int) (t / 0.45) % 2 == 0 ? 0 : 2) : 1;
+                }
+                case CART, MOUNT -> {
+                    p.bodyDy = -2 + (moving && (int) (t / 0.1) % 2 == 0 ? 1 : 0); p.legRows = 3; p.armL = p.armR = -1;
+                }
+                case ELYTRA -> { p.bodyDy = -5; p.spread = -1; }
+                case CLIMB -> {
+                    int g = moving ? (int) (t / 0.25) % 4 : 0;
+                    p.legL = g < 2 ? 2 : 0; p.legR = g < 2 ? 0 : 2;
+                    if (sync) p.armL = p.armR = -3; else { p.armL = g < 2 ? -4 : -2; p.armR = g < 2 ? -2 : -4; }
+                }
+                case SLEEP -> { p.bodyDy = -3; p.legRows = 3; p.blink = true; p.headDy = 1; }
+                case SIT -> { p.legRows = 3; p.spread = 1; p.armL = p.armR = 2; p.headDy = (at % 3.5) < 0.35 ? 1 : 0; }
+                case READ -> { p.legRows = 3; p.spread = 1; p.armL = p.armR = -2; p.armSpread = -1; p.headDy = 1; }
+                case PACE -> {
+                    double u = at % 7.6;
+                    boolean walking = true;
+                    if (u < 3.0) p.x = (int) (u / 3.0 * 24);
+                    else if (u < 3.8) { p.x = 24; p.flip = u > 3.4; walking = false; }
+                    else if (u < 6.8) { p.x = 24 - (int) ((u - 3.8) / 3.0 * 24); p.flip = true; }
+                    else { p.x = 0; p.flip = u < 7.2; walking = false; }
+                    if (walking) stride(p, f, sync, 2); else { p.headDy = breathe; p.armL = p.armR = breathe; }
+                }
+                case HUM -> {
+                    p.headDx = (int) Math.round(Math.sin(t * 2.2));
+                    p.armL = p.armR = Math.sin(t * 4.4) > 0 ? 0 : 1;
+                }
+                case STRETCH -> {
+                    double u = at % 4.0;
+                    if (u < 2.6) { p.armL = p.armR = u < 0.3 ? -4 : -7; p.armSpread = 1; p.bodyDy = u < 0.3 ? 0 : -1; }
+                    else { p.headDy = breathe; p.armL = p.armR = breathe; }
+                }
+                case LOOK -> { p.headFlip = ((int) (at / 1.6)) % 2 == 1; p.headDy = breathe; p.armL = p.armR = breathe; }
+            }
+            return p;
+        }
 
-            // legs: bottom 5 rows of leg + pants, symmetric around the torso
-            int ly = gy - 5;
-            int[][] legs = {{tx + 1, 4, 27, 4, 43}, {tx + 6, 20, 59, 4, 59}};
+        static int AX2;   // mirror axis * 2 (the character mirrors around its torso centre)
+
+        static int mxl(int x, int w, boolean f) { return f ? AX2 - x - w : x; }
+
+        static void part(GuiGraphicsExtractor g, int u, int v, int w, int h, int x, int y, int dw, int dh,
+                         boolean f, Identifier tex) {
+            Identifier t = tex != null ? tex : (f ? SKIN_F : SKIN);
+            blit(g, t, mxl(x, dw, f), y, dw, dh, f ? 64 - u - w : u, v, w, h, 64, 64);
+        }
+
+        static void obox(GuiGraphicsExtractor g, int x, int y, int w, int h, boolean f) {
+            rect(g, mxl(x, w, f) - 1, y - 1, w + 2, h + 2, OUTLINE);
+        }
+
+        static void shade(GuiGraphicsExtractor g, int x, int y, int w, int h, int color, boolean f) {
+            rect(g, mxl(x, w, f), y, w, h, color);
+        }
+
+        /** Outlined props: all outlines first, then all fills, so adjacent rects share one outline. */
+        static void prop(GuiGraphicsExtractor g, int[]... r) {
+            for (int[] q : r) rect(g, q[0] - 1, q[1] - 1, q[2] + 2, q[3] + 2, OUTLINE);
+            for (int[] q : r) rect(g, q[0], q[1], q[2], q[3], q[4]);
+        }
+
+        static void water(GuiGraphicsExtractor g, int top, int alpha, double t) {
+            rect(g, 0, top, PW, PH - top, (alpha << 24) | 0x3A9AE0);
+            rect(g, 0, top, PW, 1, 0xE6BFE4FF);
+            for (int i = 0; i < 6; i++) rect(g, (int) ((i * 17 + t * 8) % PW), top + 2 + (i % 3) * 3, 5, 1, 0x96C8E6FF);
+        }
+
+        static void drawChar(GuiGraphicsExtractor g, Anim a, Pose p, double t, double at) {
+            int tx = 20 + p.x, gy = GROUND + p.bodyDy;
+            AX2 = 2 * tx + 11;
+            boolean f = p.flip;
+            int ly = gy - p.legRows, ty = ly - 9;
+            rect(g, tx - 6, GROUND, 22, 1, 0x55000000);              // ground shadow (stays on the floor)
+
+            // ---- props behind the character
+            switch (a) {
+                case CLIMB -> {
+                    int off = (int) (t * 6) % 4;
+                    rect(g, tx + 1, 0, 1, PH, 0xFF704C26); rect(g, tx + 10, 0, 1, PH, 0xFF704C26);
+                    for (int y = -4 + off; y < PH; y += 4) rect(g, tx + 1, y, 10, 1, 0xFF966A34);
+                }
+                case BOAT -> {
+                    water(g, GROUND, 0x96, t);
+                    prop(g, new int[]{tx - 8, gy, 27, 2, 0xFFB07C3E}, new int[]{tx - 7, gy + 2, 25, 2, 0xFF8A5A2A},
+                            new int[]{tx - 5, gy + 4, 21, 1, 0xFF5A3818}, new int[]{tx - 9, gy - 3, 3, 4, 0xFF8A5A2A},
+                            new int[]{tx + 18, gy - 3, 3, 4, 0xFF8A5A2A});
+                }
+                case CART -> prop(g, new int[]{tx - 7, gy - 1, 26, 5, 0xFF9696A0}, new int[]{tx - 7, gy - 3, 26, 2, 0xFF6E6E78},
+                        new int[]{tx - 4, gy + 4, 3, 3, 0xFF2A2A30}, new int[]{tx + 11, gy + 4, 3, 3, 0xFF2A2A30});
+                case MOUNT -> prop(g, new int[]{tx - 7, gy - 1, 26, 5, 0xFF8A5A3A}, new int[]{tx - 7, gy - 3, 26, 2, 0xFFB07848},
+                        new int[]{tx - 5, gy + 4, 3, 5, 0xFF6A4228}, new int[]{tx + 14, gy + 4, 3, 5, 0xFF6A4228});
+                case SLEEP -> {
+                    prop(g, new int[]{tx - 8, GROUND - 2, 38, 3, 0xFF784C28}, new int[]{tx - 8, GROUND - 12, 3, 12, 0xFF784C28},
+                            new int[]{tx + 25, GROUND - 8, 3, 8, 0xFF784C28});
+                    prop(g, new int[]{tx - 6, GROUND - 14, 12, 4, 0xFFF6F6F6});
+                }
+                case ELYTRA -> {
+                    int flap = (int) (t * 5) % 3;
+                    int n = 13;
+                    int[][] wl = new int[n * 2][];
+                    for (int dx = 0; dx < n; dx++) {
+                        int top = ty + 6 - (int) (dx * 0.75) - flap, h = 7 - dx / 3;
+                        int col = dx % 4 != 0 ? 0xFF8E84A6 : 0xFF6A6084;
+                        wl[dx] = new int[]{tx - 2 - dx, top, 1, h, col};
+                        wl[n + dx] = new int[]{tx + 12 + dx, top, 1, h, col};
+                    }
+                    prop(g, wl);
+                }
+                default -> { }
+            }
+
+            // ---- legs (bottom rows of leg + pants), symmetric around the torso
+            int[][] legs = {{tx + 1 - p.spread, 4, 20, 4, 36, p.legR}, {tx + 6 + p.spread, 20, 52, 4, 52, p.legL}};
             for (int[] l : legs) {
-                box(g, l[0], ly, 4, 5);
-                skin(g, SKIN, l[1], l[2], 4, 5, l[0], ly, 4, 5);
-                skin(g, SKIN, l[3], l[4], 4, 5, l[0], ly, 4, 5);
+                int rows = Math.max(1, p.legRows - l[5]), v0 = 12 - rows;
+                obox(g, l[0], ly, 4, rows, f);
+                part(g, l[1], l[2] + v0, 4, rows, l[0], ly, 4, rows, f, null);
+                part(g, l[3], l[4] + v0, 4, rows, l[0], ly, 4, rows, f, null);
             }
-            // torso: right side strip (3) + front (8), top 9 rows
-            int ty = ly - 9;
-            box(g, tx, ty, 11, 9);
-            skin(g, SKIN, 16, 20, 3, 9, tx, ty, 3, 9); skin(g, SKIN, 20, 20, 8, 9, tx + 3, ty, 8, 9);
-            skin(g, SKIN, 16, 36, 3, 9, tx, ty, 3, 9); skin(g, SKIN, 20, 36, 8, 9, tx + 3, ty, 8, 9);
-            rect(g, tx, ty, 3, 9, 0x46000000);                     // side shading
-            rect(g, tx + 3, ty, 8, 2, 0x3C000000);                 // head shadow on chest
-            // arms: identical size, mirrored 3 px outside the torso, same animation
-            int[][] arms = {{tx - 3, 44, 23, 44, 39}, {tx + 11, 36, 55, 52, 55}};
-            for (int[] a : arms) {
-                box(g, a[0], ty + armDy, 3, 9);
-                skin(g, SKIN, a[1], a[2], 3, 9, a[0], ty + armDy, 3, 9);
-                skin(g, SKIN, a[3], a[4], 3, 9, a[0], ty + armDy, 3, 9);
+            // ---- torso: side strip (3) + front (8), top 9 rows
+            obox(g, tx, ty, 11, 9, f);
+            part(g, 16, 20, 3, 9, tx, ty, 3, 9, f, null); part(g, 20, 20, 8, 9, tx + 3, ty, 8, 9, f, null);
+            part(g, 16, 36, 3, 9, tx, ty, 3, 9, f, null); part(g, 20, 36, 8, 9, tx + 3, ty, 8, 9, f, null);
+            shade(g, tx, ty, 3, 9, 0x46000000, f);
+            shade(g, tx + 3, ty, 8, 2, 0x3C000000, f);
+            // ---- arms: identical size, mirrored outside the torso
+            int[][] arms = {{tx - 3 - p.armSpread, 44, 23, 44, 39, p.armR}, {tx + 11 + p.armSpread, 36, 55, 52, 55, p.armL}};
+            for (int[] r : arms) {
+                obox(g, r[0], ty + r[5], 3, 9, f);
+                part(g, r[1], r[2], 3, 9, r[0], ty + r[5], 3, 9, f, null);
+                part(g, r[3], r[4], 3, 9, r[0], ty + r[5], 3, 9, f, null);
             }
-            // head: right side strip (hair side, 4 px) + front (16 px), plus hat layer
-            int hy = ty - 16 + headDy, hx = tx - 1, sx = tx - 5;
-            box(g, sx, hy, 20, 16);
-            skin(g, SKIN, 0, 8, 8, 8, sx, hy, 4, 16);
-            skin(g, blink ? SKIN_BLINK : SKIN, 8, 8, 8, 8, hx, hy, 16, 16);
-            skin(g, SKIN, 32, 8, 8, 8, sx, hy, 4, 16);
-            skin(g, SKIN, 40, 8, 8, 8, hx, hy, 16, 16);
-            rect(g, sx, hy, 4, 16, 0x46000000);
+            // ---- head: side strip (hair side, 4) + front (16) + hat layer
+            boolean hf = f ^ p.headFlip;
+            int hy = ty - 16 + p.headDy, hx = tx - 1 + p.headDx, sx = hx - 4;
+            obox(g, sx, hy, 20, 16, hf);
+            part(g, 0, 8, 8, 8, sx, hy, 4, 16, hf, null);
+            part(g, 8, 8, 8, 8, hx, hy, 16, 16, hf, p.blink ? (hf ? SKIN_BLINK_F : SKIN_BLINK) : null);
+            part(g, 32, 8, 8, 8, sx, hy, 4, 16, hf, null);
+            part(g, 40, 8, 8, 8, hx, hy, 16, 16, hf, null);
+            shade(g, sx, hy, 4, 16, 0x46000000, hf);
+
+            // ---- props in front of the character
+            switch (a) {
+                case BOAT -> {
+                    int k = (int) (t * 3);
+                    for (int sgn = -1; sgn <= 1; sgn += 2) {
+                        int x0 = sgn < 0 ? tx - 3 : tx + 14;
+                        for (int i = 0; i < 7; i++) rect(g, x0 + sgn * (i + k % 2), ty + 5 + i, 2, 1, 0xFF785028);
+                    }
+                    rect(g, tx - 8, gy + 1, 27, 1, 0x32FFFFFF);
+                }
+                case SWIM -> water(g, GROUND - 8, 0x96, t);
+                case READ -> {
+                    prop(g, new int[]{tx + 1, ty + 3, 11, 7, 0xFF603C22});
+                    rect(g, tx + 2, ty + 4, 4, 5, 0xFFF6ECCE); rect(g, tx + 7, ty + 4, 4, 5, 0xFFF6ECCE);
+                    rect(g, tx + 6, ty + 4, 1, 5, 0xFF967850);
+                    for (int yy = 5; yy <= 7; yy += 2) { rect(g, tx + 3, ty + yy, 2, 1, 0xFFAAA082); rect(g, tx + 8, ty + yy, 2, 1, 0xFFAAA082); }
+                    if ((int) (at / 2.6) % 2 == 1 && at % 2.6 < 0.4) rect(g, tx + 8, ty + 4, 2, 5, 0xFFFFFAE6);
+                }
+                case HUM -> {
+                    int[] cols = {0xFFFFD65A, 0xFFFF96C8, 0xFF8CDCFF};
+                    for (int i = 0; i < 3; i++) {
+                        int nx = (int) (tx + 17 + i * 4 + Math.sin(t * 2 + i) * 1.5);
+                        int ny = (int) (gy - 24 - ((t * 7 + i * 5) % 16));
+                        rect(g, nx, ny + 4, 2, 2, OUTLINE); rect(g, nx + 1, ny, 1, 5, OUTLINE); rect(g, nx + 2, ny, 2, 1, OUTLINE);
+                        rect(g, nx, ny + 4, 2, 2, cols[i]); rect(g, nx + 1, ny, 1, 5, cols[i]); rect(g, nx + 2, ny, 2, 1, cols[i]);
+                    }
+                }
+                case SLEEP -> {
+                    prop(g, new int[]{tx - 5, ty + 7, 32, GROUND - ty - 8, 0xFFC83C3C});
+                    rect(g, tx - 5, ty + 7, 32, 1, 0xFFE86E6E);
+                    rect(g, tx + 6, ty + 8, 1, GROUND - ty - 9, 0xFFA02830); rect(g, tx + 16, ty + 8, 1, GROUND - ty - 9, 0xFFA02830);
+                    int zy = ty - 2 - (int) (t * 3) % 4;
+                    for (int i = 0; i < 3; i++) {
+                        int sz = 1 + i, xx = tx + 17 + i * 4, yy = zy - i * 5;
+                        rect(g, xx, yy, sz + 2, 1, 0xFFFFFFFF); rect(g, xx, yy + sz + 1, sz + 2, 1, 0xFFFFFFFF);
+                        for (int j = 0; j < sz; j++) rect(g, xx + sz + 1 - j, yy + 1 + j, 1, 1, 0xFFFFFFFF);
+                    }
+                }
+                case SPRINT -> {
+                    int sh = (int) (t * 20) % 2;
+                    for (int i = 0; i < 3; i++) rect(g, tx - 14 - i * 3 - sh, GROUND - 8 - i * 6, 9 - i, 1, 0xA0FFFFFF);
+                }
+                case ELYTRA -> {
+                    for (int i = 0; i < 4; i++) rect(g, ((4 + i * 5 - (int) (t * 50)) % PW + PW) % PW, 6 + i * 7, 10, 1, 0x8CFFFFFF);
+                }
+                default -> { }
+            }
         }
 
         // ---------------------------------------------------------------- effects (art-pixel coordinates)
@@ -408,6 +680,7 @@ public class BiomeHud implements ClientModInitializer {
                 case "dappled_forest" -> fall(g, t, 14, 0xFFE0802A, 6, 14);
                 case "end" -> twinkle(g, ms, 24, 0xFFD8B8FF);
                 case "deep_dark" -> twinkle(g, ms, 10, 0xFF38E8F8);
+                case "void" -> twinkle(g, ms, 18, 0xFF9A8AD8);
                 default -> { }
             }
         }
@@ -501,6 +774,9 @@ public class BiomeHud implements ClientModInitializer {
     static class ConfigScreen extends Screen {
         static final String[] ANCHORS = {"Top-left", "Top-center", "Top-right", "Middle-left", "Center",
                 "Middle-right", "Bottom-left", "Bottom-center", "Bottom-right"};
+        /** Index into Anim.values() of the animation being previewed, or -1 for the real one. */
+        static int forced = -1;
+        static long forcedStart;
 
         ConfigScreen() { super(Component.literal("Biome HUD")); }
 
@@ -512,55 +788,51 @@ public class BiomeHud implements ClientModInitializer {
             }).bounds(x, y, w, 20).build());
         }
 
+        /** [-big][-small] label [+small][+big] */
+        private void stepper(int x, int y, int w, String label, int small, int big, java.util.function.IntConsumer apply) {
+            btn(x, y, 24, "-" + big, () -> apply.accept(-big));
+            btn(x + 24, y, 24, "-" + small, () -> apply.accept(-small));
+            Button l = Button.builder(Component.literal(label), b -> { }).bounds(x + 48, y, w - 96, 20).build();
+            l.active = false;
+            addRenderableWidget(l);
+            btn(x + w - 48, y, 24, "+" + small, () -> apply.accept(small));
+            btn(x + w - 24, y, 24, "+" + big, () -> apply.accept(big));
+        }
+
         private static String onOff(boolean b) { return b ? "ON" : "OFF"; }
 
         @Override
         protected void init() {
             Cfg c = Cfg.I;
-            int left = this.width / 2 - 100;
-            int y = Math.max(20, this.height / 2 - 112);
-            int row = 21;
+            int cw = 150, gap = 6, row = 22;
+            int lx = this.width / 2 - cw - gap / 2, rx = this.width / 2 + gap / 2;
+            int y = Math.max(24, this.height / 2 - 80);
 
-            btn(left, y, 200, "HUD: " + onOff(c.enabled), () -> c.enabled = !c.enabled); y += row;
-            btn(left, y, 200, "Position: " + ANCHORS[c.anchor], () -> c.anchor = (c.anchor + 1) % 9); y += row;
+            // left column: layout
+            btn(lx, y, cw, "HUD: " + onOff(c.enabled), () -> c.enabled = !c.enabled);
+            btn(lx, y + row, cw, "Position: " + ANCHORS[c.anchor], () -> c.anchor = (c.anchor + 1) % 9);
+            stepper(lx, y + row * 2, cw, "X: " + c.offsetX, 1, 10, d -> c.offsetX += d);
+            stepper(lx, y + row * 3, cw, "Y: " + c.offsetY, 1, 10, d -> c.offsetY += d);
+            stepper(lx, y + row * 4, cw, "Size: " + c.size + "%", 5, 25, d -> c.size = Math.max(50, Math.min(400, c.size + d)));
+            btn(lx, y + row * 5, cw, "Text: " + onOff(c.showText), () -> c.showText = !c.showText);
 
-            btn(left, y, 30, "-10", () -> c.offsetX -= 10);
-            btn(left + 30, y, 30, "-1", () -> c.offsetX -= 1);
-            Button lx = Button.builder(Component.literal("X offset: " + c.offsetX), b -> { })
-                    .bounds(left + 60, y, 80, 20).build();
-            lx.active = false;
-            addRenderableWidget(lx);
-            btn(left + 140, y, 30, "+1", () -> c.offsetX += 1);
-            btn(left + 170, y, 30, "+10", () -> c.offsetX += 10);
-            y += row;
+            // right column: effects + animation
+            btn(rx, y, cw, "Weather fx: " + onOff(c.effects), () -> c.effects = !c.effects);
+            btn(rx, y + row, cw, "Biome transition: " + onOff(c.transitions), () -> c.transitions = !c.transitions);
+            btn(rx, y + row * 2, cw, "Idle breathing: " + onOff(c.idle), () -> c.idle = !c.idle);
+            btn(rx, y + row * 3, cw, "Move animations: " + onOff(c.react), () -> c.react = !c.react);
+            btn(rx, y + row * 4, cw, "Rest animations: " + onOff(c.rest), () -> c.rest = !c.rest);
+            btn(rx, y + row * 5, cw, "Arms: " + (c.armsSync ? "In sync" : "Alternate"), () -> c.armsSync = !c.armsSync);
 
-            btn(left, y, 30, "-10", () -> c.offsetY -= 10);
-            btn(left + 30, y, 30, "-1", () -> c.offsetY -= 1);
-            Button ly = Button.builder(Component.literal("Y offset: " + c.offsetY), b -> { })
-                    .bounds(left + 60, y, 80, 20).build();
-            ly.active = false;
-            addRenderableWidget(ly);
-            btn(left + 140, y, 30, "+1", () -> c.offsetY += 1);
-            btn(left + 170, y, 30, "+10", () -> c.offsetY += 10);
-            y += row;
-
-            btn(left, y, 30, "-25", () -> c.size = Math.max(50, c.size - 25));
-            btn(left + 30, y, 30, "-5", () -> c.size = Math.max(50, c.size - 5));
-            Button ls = Button.builder(Component.literal("Size: " + c.size + "%"), b -> { })
-                    .bounds(left + 60, y, 80, 20).build();
-            ls.active = false;
-            addRenderableWidget(ls);
-            btn(left + 140, y, 30, "+5", () -> c.size = Math.min(400, c.size + 5));
-            btn(left + 170, y, 30, "+25", () -> c.size = Math.min(400, c.size + 25));
-            y += row;
-            btn(left, y, 200, "Weather / particle effects: " + onOff(c.effects), () -> c.effects = !c.effects); y += row;
-            btn(left, y, 200, "Biome transition animation: " + onOff(c.transitions), () -> c.transitions = !c.transitions); y += row;
-            btn(left, y, 200, "Idle animation: " + onOff(c.idle), () -> c.idle = !c.idle); y += row;
-            btn(left, y, 200, "Text (biome + weather): " + onOff(c.showText), () -> c.showText = !c.showText); y += row;
-
-            btn(left, y, 98, "Reset", () -> Cfg.I = new Cfg());
+            // bottom row
+            String pv = forced < 0 ? "Auto" : Anim.values()[forced].name().toLowerCase();
+            btn(lx, y + row * 6 + 4, cw, "Preview: " + pv, () -> {
+                forced = forced + 1 >= Anim.values().length ? -1 : forced + 1;
+                forcedStart = System.currentTimeMillis();
+            });
+            btn(rx, y + row * 6 + 4, 72, "Reset", () -> Cfg.I = new Cfg());
             addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
-                    .bounds(left + 102, y, 98, 20).build());
+                    .bounds(rx + 78, y + row * 6 + 4, 72, 20).build());
         }
 
         @Override
@@ -573,6 +845,7 @@ public class BiomeHud implements ClientModInitializer {
 
         @Override
         public void onClose() {
+            forced = -1;
             Cfg.save();
             Minecraft.getInstance().gui.setScreen(null);
         }
